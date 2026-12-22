@@ -154,14 +154,12 @@ body.travado header,body.travado main{visibility:hidden}
   <div class="bt"><button id="histFechar">Fechar</button></div>
 </dialog>
 <script>
-/* ===== CONFIGURAÇÃO DO SUPABASE: preencha as duas linhas abaixo =====
-   url: Supabase > Project Settings > API > Project URL (ex.: https://abcdefgh.supabase.co)
-   key: Supabase > Project Settings > API > chave "anon" ou "publishable".
-   NUNCA coloque aqui a chave "service_role" (ela dá acesso total ao banco).
-   Se ficar vazio, a ferramenta funciona normalmente, só sem a biblioteca. */
-const SB={url:'https://nlheaoifppnnapckgnkh.supabase.co',key:'sb_publishable_w0JRi6nuO2VMpvb2xxo2aw_yaBM1S46'};
-try{SB.url=new URL(SB.url.trim()).origin}catch(e){SB.url=SB.url.trim().replace(/\/+$/,'')}
-SB.key=SB.key.trim();
+/* ===== CONFIGURAÇÃO DO XANO: preencha a linha abaixo =====
+   base: Xano > API > grupo "editor_fluxos" > "Base Request URL" (ex.: https://xxxx.n7.xano.io/api:abc123)
+   validadeSeg: validade do token definida no endpoint de login do Xano (86400 = 24 horas).
+   Se a base ficar vazia, a tela de login avisa que falta configurar. */
+const XANO={base:'',validadeSeg:86400};
+XANO.base=XANO.base.trim().replace(/\/+$/,'');
 const TIPOS={
   tarefa:{nome:'Atividade',filhos:['pendencia','pendatv']},
   pendatv:{nome:'Pendência Atividade',filhos:['acao']},
@@ -504,7 +502,7 @@ async function salvar(nome,texto,tipo){
   catch(e){if(e&&e.code!=='declined')aviso('Não foi possível salvar o arquivo.')}
 }
 function normalizar(d){
-  if(d.libId&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d.libId)){delete d.libId;delete d.libVer}
+  if(d.libId&&!/^\d+$/.test(String(d.libId))){delete d.libId;delete d.libVer}
   Object.values(d.nos).forEach(n=>{['resp','prazo','obs','atipo','subtipo','cliente','dest','equipe','chamado','campoNome'].forEach(k=>{if(typeof n[k]!=='string')n[k]=''});n.declResp=!!n.declResp;n.obsObrig=!!n.obsObrig;if(!Array.isArray(n.cond))n.cond=[];if(!Array.isArray(n.opcoes))n.opcoes=[];if(n.tipo==='fim')n.nome='FIM'});
   const r=d.nos[d.raiz];
   if(!r.atipo)r.atipo='Tarefa';
@@ -706,7 +704,7 @@ async function salvarBib(){
         hist.push({quando:agora,quem,acao:'Alterado'});
       }else hist=[{quando:agora,quem,acao:'Criado'}];
       campos.historico=JSON.stringify(lim(hist));
-      await ref.set(campos);
+      if(snap.exists)await ref.set(campos);else{const nr=await col('fluxos').add(campos);S.libId=nr.id}
     }else{campos.historico=JSON.stringify([{quando:agora,quem,acao:'Criado'}]);const ref=await col('fluxos').add(campos);S.libId=ref.id}
     S.libVer=agora;bibForcar=null;guardar();rotuloBib();
     aviso('Fluxo salvo na biblioteca.'+(campos.cliente?'':' Dica: preencha o cliente na atividade para organizá-lo por cliente.'));
@@ -779,12 +777,13 @@ $('dlgBib').addEventListener('click',async ev=>{
     }
   }catch(e){bm('Não foi possível concluir a ação.')}
 });
-/* ---------- Supabase (login e acesso à biblioteca) ---------- */
+/* ---------- Xano (login e acesso à biblioteca) ---------- */
 let sessao=null,pendente=null;
-const sbOk=!!(SB.url&&SB.key);
+const sbOk=!!XANO.base;
 try{sessao=JSON.parse(localStorage.getItem('gr5sb')||'null')}catch(e){}
-function gravarSessao(j){
-  sessao={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Math.floor(Date.now()/1000)+(j.expires_in||3600)-60,email:(j.user&&j.user.email)||(sessao&&sessao.email)||''};
+if(sessao&&!sessao.token)sessao=null;
+function gravarSessao(token,email){
+  sessao={token,email:email||'',expires_at:Math.floor(Date.now()/1000)+XANO.validadeSeg-300};
   try{localStorage.setItem('gr5sb',JSON.stringify(sessao))}catch(e){}
   uiSessao();
 }
@@ -798,44 +797,49 @@ function travar(msg){
 }
 function destravar(){document.body.classList.remove('travado')}
 function abrirLogin(){travar()}
-async function tokenFetch(grant,corpo){
-  const r=await fetch(SB.url+'/auth/v1/token?grant_type='+grant,{method:'POST',headers:{apikey:SB.key,'Content-Type':'application/json'},body:JSON.stringify(corpo)});
+async function entrar(email,senha){
+  const r=await fetch(XANO.base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password:senha})});
   if(!r.ok)throw new Error('auth');
-  return r.json();
+  const j=await r.json();
+  if(!j||!j.authToken)throw new Error('auth');
+  return j.authToken;
 }
-async function garantirSessao(){
+function garantirSessao(){
   if(!sessao){abrirLogin();throw new Error('login')}
-  if(Date.now()/1000>sessao.expires_at){
-    try{gravarSessao(await tokenFetch('refresh_token',{refresh_token:sessao.refresh_token}))}
-    catch(e){sairSessao();abrirLogin();throw new Error('login')}
-  }
+  if(Date.now()/1000>sessao.expires_at){sairSessao();abrirLogin();throw new Error('login')}
 }
 async function api(caminho,opt){
-  await garantirSessao();
+  garantirSessao();
   opt=opt||{};
-  const r=await fetch(SB.url+caminho,{method:opt.method||'GET',body:opt.body,headers:Object.assign({apikey:SB.key,Authorization:'Bearer '+sessao.access_token,'Content-Type':'application/json'},opt.headers||{})});
+  const r=await fetch(XANO.base+caminho,{method:opt.method||'GET',body:opt.body,headers:{Authorization:'Bearer '+sessao.token,'Content-Type':'application/json'}});
+  if(r.status===401||r.status===403){sairSessao();travar('Sua sessão expirou. Entre novamente.');throw new Error('login')}
   if(!r.ok)throw new Error('http '+r.status);
   const t=await r.text();return t?JSON.parse(t):null;
 }
+const regNum=x=>Object.assign({},x,{id:String(x.id),atualizado:Number(x.atualizado)||0});
 const DBsb={collection(n){
-  const base='/rest/v1/'+n,fid=id=>'?id=eq.'+encodeURIComponent(id);
+  const base='/'+n;
   const doc=id=>({id,
-    async get(){const r=await api(base+fid(id)+'&select=*');return {id,exists:r.length>0,data:()=>r[0]}},
-    async set(d){await api(base,{method:'POST',headers:{Prefer:'resolution=merge-duplicates'},body:JSON.stringify(Object.assign({id},d))})},
-    async delete(){await api(base+fid(id),{method:'DELETE'})}});
+    async get(){
+      try{const r=await api(base+'/'+id);return {id,exists:!!r,data:()=>r?regNum(r):null}}
+      catch(e){if(e.message==='http 404')return {id,exists:false,data:()=>null};throw e}
+    },
+    async set(d){await api(base+'/'+id,{method:'PATCH',body:JSON.stringify(d)})},
+    async delete(){await api(base+'/'+id,{method:'DELETE'})}});
   return {
-    async get(){const r=await api(base+'?select=*');return {docs:r.map(x=>({id:x.id,data:()=>x}))}},
-    async add(d){const r=await api(base,{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify(d)});return doc(r[0].id)},
+    async get(){const r=await api(base),arr=Array.isArray(r)?r:((r&&r.items)||[]);return {docs:arr.map(x=>({id:String(x.id),data:()=>regNum(x)}))}},
+    async add(d){const r=await api(base,{method:'POST',body:JSON.stringify(d)});return doc(String(r.id))},
     doc};
 }};
 function comLogin(fn){if(!sessao){pendente=fn;abrirLogin()}else fn()}
 $('gLogo').src=LOGO;
 $('gForm').addEventListener('submit',async e=>{
   e.preventDefault();
-  if(!sbOk){$('lgMsg').textContent='Este arquivo ainda não está configurado com o Supabase.';return}
+  if(!sbOk){$('lgMsg').textContent='Este arquivo ainda não está configurado com o endereço do Xano.';return}
   $('lgEntrar').disabled=true;$('lgMsg').textContent='Entrando…';
   try{
-    gravarSessao(await tokenFetch('password',{email:$('lgEmail').value.trim(),password:$('lgSenha').value}));
+    const em=$('lgEmail').value.trim();
+    gravarSessao(await entrar(em,$('lgSenha').value),em);
     $('lgSenha').value='';destravar();const f=pendente;pendente=null;if(f)f();
   }catch(err){
     $('lgEntrar').disabled=false;
@@ -844,14 +848,15 @@ $('gForm').addEventListener('submit',async e=>{
 });
 $('bSair').onclick=()=>{sairSessao();travar('Você saiu. Entre novamente para continuar.')};
 async function iniciarAcesso(){
-  if(!sbOk){travar('Este arquivo ainda não está configurado com o Supabase.');return}
+  if(!sbOk){travar('Este arquivo ainda não está configurado com o endereço do Xano.');return}
   if(!sessao){travar();return}
   $('lgMsg').textContent='Verificando acesso…';
   try{
-    await garantirSessao();
-    const r=await fetch(SB.url+'/auth/v1/user',{headers:{apikey:SB.key,Authorization:'Bearer '+sessao.access_token}});
+    garantirSessao();
+    const r=await fetch(XANO.base+'/auth/me',{headers:{Authorization:'Bearer '+sessao.token}});
     if(r.ok){destravar();return}
-    sairSessao();travar('Sua sessão expirou. Entre novamente.');
+    if(r.status===401||r.status===403){sairSessao();travar('Sua sessão expirou. Entre novamente.');return}
+    travar('O servidor não respondeu como esperado (erro '+r.status+'). Tente novamente em instantes.');
   }catch(e){
     if(e&&e.message==='login')return;
     travar('Não foi possível conectar para verificar o acesso. Verifique sua internet.');
